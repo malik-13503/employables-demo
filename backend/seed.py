@@ -14,7 +14,7 @@ TRAINER_PASSWORD = os.environ.get("DEMO_TRAINER_PASSWORD", "Trainer-Demo-2026")
 
 DEMO_ACCOUNTS = [
     {"email": "admin@employables.demo", "password": ADMIN_PASSWORD, "role": "admin", "name": "Platform Admin",
-     "label": "Admin (you)", "note": "Questions, games, branch licences, trainers, privacy tools"},
+     "label": "Admin (you)", "note": "Sees every branch: host games and compare reports across branches"},
     {"email": "trainer.leeds@employables.demo", "password": TRAINER_PASSWORD, "role": "trainer", "name": "Jo Patel",
      "branch": "leeds", "label": "Trainer – Leeds branch", "note": "Active licence, has past results"},
     {"email": "trainer.manchester@employables.demo", "password": TRAINER_PASSWORD, "role": "trainer", "name": "Sam Okafor",

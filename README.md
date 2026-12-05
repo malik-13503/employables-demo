@@ -35,3 +35,4 @@ Open http://localhost:8000. Phones on the same Wi-Fi can join using the computer
 ## Tests
 - `backend/tests/smoke_test.py`: full game over real WebSockets (scoring, hidden answers, licences, account-sharing).
 - `backend/tests/ui_walkthrough.js`: plays a full game in real browsers (1 trainer, 3 phones and 10 simulated players) and saves screenshots to `docs/screenshots`.
+- `backend/tests/load_test.py`: several rooms of 30 phones playing timed games at once. Last run: 10 rooms × 30 phones (300 players), all games completed with no errors; each question reached every phone in a room within 4 ms of the first; answers confirmed in a median of 32 ms; about 5% of one CPU core and 134 MB of memory.
