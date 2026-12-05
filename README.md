@@ -1,38 +1,39 @@
-# The Employables – Interview Roulette live demo
+# The Employables – Interview Roulette (live game demo)
 
-A working demo built on the client's prototype design, rebuilt to be truly live.
+A live, multiplayer interview-practice quiz built for players aged 50 and over.
 
-**Live demo:** https://interview-roulette-production.up.railway.app (hosted on Railway, EU region). Demo data resets whenever the service restarts.
+**Live demo:** https://interview-roulette-production.up.railway.app (Railway, EU region)
 
-## What it shows
-- **Real multiplayer**: phones and the trainer console update instantly over WebSockets (the prototype polled every 900 ms).
-- **Server-side game clock**: timed questions close, reveal and advance on the server; they close early once everyone has answered.
-- **Same game rules as the prototype**: coins, speed bonus, streaks, Momentum Boosts (Hint, Second Chance, Streak Shield, Coin Boost). The learning score counts first answers only.
-- **Cheat-resistant**: correct answers are never sent to phones until the reveal.
-- **Secure trainer logins**: httpOnly cookie sessions, hashed passwords, lockout after 5 failed attempts, and one active sign-in per trainer (account-sharing safeguard).
-- **Branch licences**: a suspended or expired branch can't host games; trainers only see their own branch's reports.
-- **Reports**: learning score by topic, learner progress via learner codes, CSV export.
-- **Demo helpers**: "Add 10 simulated players" in the console, and one-click demo accounts on the sign-in page.
+## How it works
+1. **Host a game** on a laptop connected to a big screen or projector. No account is needed.
+2. Players **join on their phones** by scanning the QR code or typing the short game code.
+3. Everyone answers on their phone. The host shows the right answer and *why*, then moves on when the group is ready.
+4. **Practise on your own** is also available: 10 questions, no timer.
 
-## Demo accounts
-| Role | Email | Password |
-|---|---|---|
-| Admin | admin@employables.demo | Admin-Demo-2026 |
-| Trainer – Leeds | trainer.leeds@employables.demo | Trainer-Demo-2026 |
-| Trainer – Manchester | trainer.manchester@employables.demo | Trainer-Demo-2026 |
-| Trainer – suspended branch | trainer.bradford@employables.demo | Trainer-Demo-2026 |
+## Made for players aged 50+
+- Large, high-contrast text in the Atkinson Hyperlegible font, plus a **Text size** button with three sizes.
+- **Read aloud** on every question and explanation.
+- **Tap, then confirm** answers, so a slip of the finger doesn't count. You can change your mind before confirming.
+- Each answer has a colour, a shape and a letter, so nobody relies on colour alone.
+- **No time limit** by default: the host moves on when everyone is ready. Optional 60, 45 or 30 second timers.
+- Plain language ("points", "Second try", "Keep your run"), friendly results and a review of missed questions.
+- The host screen fits a projector without scrolling (checked at 720p, 900p and 1080p). It can be driven with a presentation clicker or the keyboard (Space or → to move on, P to pause, F for full screen).
+- Phones reconnect by themselves, and a player's place is kept.
+- Sample questions written for job seekers over 50: confidence, talking about experience, age-related questions, your rights, video interviews, offers and pay.
 
-The Interview Roulette questions are sample questions written for this demo. The client's real question bank imports through the same CSV format (`/api/admin/questions/import`).
+## Game rules (from the client's prototype)
+100 points per right answer, plus a speed bonus (timed games) and a streak bonus. 3 right in a row earns a bonus reward: Hint, Second try, Keep your run or Extra points. Correct answers are never sent to phones before the reveal.
 
 ## Run locally
 ```bash
 cd frontend && npm install && npm run build
-cd ../backend && python3 -m venv .venv && .venv/bin/pip install fastapi "uvicorn[standard]" websockets httpx
+cd ../backend && python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 .venv/bin/uvicorn main:app --host 0.0.0.0 --port 8000
 ```
 Open http://localhost:8000. Phones on the same Wi-Fi can join using the computer's IP address.
 
 ## Tests
-- `backend/tests/smoke_test.py`: full game over real WebSockets (scoring, hidden answers, licences, account-sharing).
-- `backend/tests/ui_walkthrough.js`: plays a full game in real browsers (1 trainer, 3 phones and 10 simulated players) and saves screenshots to `docs/screenshots`.
-- `backend/tests/load_test.py`: several rooms of 30 phones playing timed games at once. Last run: 10 rooms × 30 phones (300 players), all games completed with no errors; each question reached every phone in a room within 4 ms of the first; answers confirmed in a median of 32 ms; about 5% of one CPU core and 134 MB of memory.
+- `backend/tests/smoke_test.py`: a full game over real WebSockets (scoring, hidden answers, rewards, host-only controls, Play again, timers).
+- `backend/tests/ui_walkthrough.js`: plays a full game in real browsers (a host screen, 3 phones including extra-large text, and 10 demo players) and saves screenshots to `docs/screenshots`.
+- `backend/tests/projector_check.js`: shows every question in the bank on the host screen at 1280×720, 1440×900 and 1920×1080 and fails if anything would need scrolling.
+- `backend/tests/load_test.py`: last run had 10 rooms × 30 phones (300 players) with no errors; every phone in a room got each question within 6 ms of the first, answers were confirmed in a median of 32 ms, and the server used about 3% of one CPU core and 81 MB of memory.

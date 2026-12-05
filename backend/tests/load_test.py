@@ -1,7 +1,8 @@
 """Load test: several live rooms at once, each with a full class of phones on real WebSockets.
 
-Every room plays a timed 10-question game that the server runs on its own (auto reveal, standings, next).
-Each simulated phone answers 0.5-4 s after a question arrives and takes Coin Boost / Streak Shield when offered.
+Every room plays a 10-question game with a 30-second timer, which the server runs on its own: each question
+closes as soon as everyone has answered, then the answer and scores show and the next question follows.
+Each simulated phone answers 0.5-4 s after a question arrives and takes Extra points / Keep your run when offered.
 
 Run with the server on :8000:  python tests/load_test.py [baseUrl] [rooms] [players_per_room]
 """
@@ -88,29 +89,28 @@ async def main():
     print(f"Load test: {ROOMS} rooms x {PLAYERS} players = {ROOMS * PLAYERS} phones against {BASE}")
     before = server_usage()
     async with httpx.AsyncClient(base_url=BASE, headers=H, timeout=30) as t:
-        r = await t.post("/api/auth/login", json={"email": "trainer.leeds@employables.demo", "password": "Trainer-Demo-2026"})
-        assert r.status_code == 200, r.text
-        codes = []
-        for _ in range(ROOMS):
-            r = await t.post("/api/trainer/rooms", json={"game_id": "interview-roulette", "length": 10, "difficulty": "mixed", "timer": 15})
+        rooms = []  # (code, host headers)
+        for ri in range(ROOMS):
+            # each room is a different venue, i.e. a different public IP
+            ip = {"X-Forwarded-For": f"203.0.113.{ri + 1}"}
+            r = await t.post("/api/rooms", json={"length": 10, "difficulty": "mixed", "timer": 30}, headers=ip)
             assert r.status_code == 200, r.text
-            codes.append(r.json()["code"])
+            rooms.append((r.json()["code"], {"X-Host-Token": r.json()["host_token"], **ip}))
+        codes = [c for c, _ in rooms]
 
         t0 = time.monotonic()
         tasks = []
-        async with httpx.AsyncClient(base_url=BASE, headers=H, timeout=30) as pub:
-            for ri, code in enumerate(codes):
-                # each room is a different training centre, i.e. a different public IP
-                hdr = {"X-Forwarded-For": f"203.0.113.{ri + 1}"}
-                joins = await asyncio.gather(*[pub.post(f"/api/rooms/{code}/join", json={"nickname": f"P{ri}x{i:02d}"}, headers=hdr) for i in range(PLAYERS)])
-                for j in joins:
-                    assert j.status_code == 200, j.text
-                    tasks.append(asyncio.create_task(phone(code, j.json()["token"], ri)))
+        for ri, (code, hh) in enumerate(rooms):
+            hdr = {"X-Forwarded-For": hh["X-Forwarded-For"]}
+            joins = await asyncio.gather(*[t.post(f"/api/rooms/{code}/join", json={"nickname": f"P{ri}x{i:02d}"}, headers=hdr) for i in range(PLAYERS)])
+            for j in joins:
+                assert j.status_code == 200, j.text
+                tasks.append(asyncio.create_task(phone(code, j.json()["token"], ri)))
         join_s = time.monotonic() - t0
 
         # wait until every phone is connected
         for _ in range(100):
-            st = [(await t.get(f"/api/trainer/rooms/{c}/state")).json() for c in codes]
+            st = [(await t.get(f"/api/host/rooms/{c}/state", headers=hh)).json() for c, hh in rooms]
             if all(sum(p["active"] for p in s["players"]) == PLAYERS for s in st):
                 break
             await asyncio.sleep(0.2)
@@ -118,14 +118,14 @@ async def main():
         print(f"Joined and connected: {connected}/{ROOMS * PLAYERS} phones in {time.monotonic() - t0:.1f}s (joins {join_s:.1f}s)")
 
         g0 = time.monotonic()
-        await asyncio.gather(*[t.post(f"/api/trainer/rooms/{c}/start") for c in codes])
-        await asyncio.wait_for(asyncio.gather(*tasks), 600)
+        await asyncio.gather(*[t.post(f"/api/host/rooms/{c}/start", headers=hh) for c, hh in rooms])
+        await asyncio.wait_for(asyncio.gather(*tasks), 900)
         game_s = time.monotonic() - g0
 
         saved = []
-        for c in codes:
-            r = await t.get(f"/api/trainer/rooms/{c}/results")
-            saved.append(r.status_code == 200 and len(r.json()["participants"]) == PLAYERS)
+        for c, hh in rooms:
+            r = await t.get(f"/api/host/rooms/{c}/results", headers=hh)
+            saved.append(r.status_code == 200 and len(r.json()["players"]) == PLAYERS and r.json()["questions_played"] == 10)
     after = server_usage()
 
     spreads = [(max(v) - min(v)) * 1000 for v in arrivals.values() if len(v) == PLAYERS]
@@ -135,7 +135,7 @@ async def main():
     ack_ms = [a * 1000 for a in acks]
     print(f"Answer locked-in confirmation, {len(ack_ms)} answers: median {statistics.median(ack_ms):.0f} ms, "
           f"p95 {pct(ack_ms, 95):.0f} ms, max {max(ack_ms):.0f} ms")
-    print(f"Sessions saved with all {PLAYERS} players: {sum(saved)}/{ROOMS}")
+    print(f"Results with all {PLAYERS} players and 10 questions: {sum(saved)}/{ROOMS} rooms")
     if before and after:
         print(f"Server process: {after[0] - before[0]:.1f} CPU-seconds over {game_s:.0f}s "
               f"(~{100 * (after[0] - before[0]) / game_s:.0f}% of one core), memory {after[1]:.0f} MB")

@@ -4,4 +4,5 @@
 backend/data
 frontend/dist
 docs/screenshots
+backend/tests
 *.zip

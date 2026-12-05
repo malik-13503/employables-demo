@@ -1,63 +1,43 @@
-import axios from "axios";
+// Same-origin API. Every write carries a site header the server checks, so other websites can't drive a game.
+const HEADERS = { "X-Requested-With": "employables", "Content-Type": "application/json" };
 
-// Same-origin API. Trainer sessions use a secure httpOnly cookie set by the server –
-// no tokens are kept in localStorage (the prototype stored them there).
-export const API = "/api";
-const headers = { "X-Requested-With": "employables" };
-
-export const trainerApi = axios.create({ baseURL: API, headers, withCredentials: true });
-export const publicApi = axios.create({ baseURL: API, headers });
-
-// Participants get a short-lived, room-only token (no personal data) so they can rejoin after a refresh.
-const playerKey = (code) => `emp_player_${code.toUpperCase()}`;
-export const getPlayer = (code) => {
-  try { return JSON.parse(sessionStorage.getItem(playerKey(code)) || localStorage.getItem(playerKey(code)) || "null"); } catch { return null; }
-};
-export const setPlayer = (code, p) => { const v = JSON.stringify(p); sessionStorage.setItem(playerKey(code), v); localStorage.setItem(playerKey(code), v); };
-export const clearPlayer = (code) => { sessionStorage.removeItem(playerKey(code)); localStorage.removeItem(playerKey(code)); };
-export const playerHeaders = (code) => ({ "X-Player-Token": getPlayer(code)?.token || "" });
-
-export function formatError(e) {
-  const detail = e?.response?.data?.detail;
-  if (detail == null) return e?.message === "Network Error" ? "Can't reach the server – check your connection." : e?.message || "Something went wrong. Please try again.";
-  if (typeof detail === "string") return detail;
-  if (Array.isArray(detail)) return detail.map((d) => d?.msg || JSON.stringify(d)).join(" ");
-  return detail.msg || String(detail);
-}
-
-export async function copyText(text) {
+export async function api(path, { method = "GET", body, headers = {} } = {}) {
+  let res;
   try {
-    await navigator.clipboard.writeText(text);
-    return true;
+    res = await fetch(`/api${path}`, { method, headers: { ...HEADERS, ...headers }, body: body ? JSON.stringify(body) : undefined });
   } catch {
-    const ta = document.createElement("textarea");
-    ta.value = text;
-    ta.style.position = "fixed";
-    ta.style.opacity = "0";
-    document.body.appendChild(ta);
-    ta.select();
-    const ok = document.execCommand("copy");
-    document.body.removeChild(ta);
-    return ok;
+    throw new Error("We can't reach the game right now. Please check your internet connection and try again.");
   }
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    const d = data?.detail;
+    throw new Error(typeof d === "string" ? d : "Something went wrong. Please try again.");
+  }
+  return data;
 }
 
-export async function downloadFile(url, params, filename) {
-  const r = await trainerApi.get(url, { params, responseType: "blob" });
-  const href = URL.createObjectURL(r.data);
-  const a = document.createElement("a");
-  a.href = href;
-  a.download = filename;
-  a.click();
-  URL.revokeObjectURL(href);
-}
+// Players get a room-only token (no personal data) so a refresh or a dropped signal never loses their place.
+const playerKey = (code) => `ir_player_${code.toUpperCase()}`;
+export const getPlayer = (code) => { try { return JSON.parse(localStorage.getItem(playerKey(code)) || "null"); } catch { return null; } };
+export const setPlayer = (code, p) => localStorage.setItem(playerKey(code), JSON.stringify(p));
+export const clearPlayer = (code) => localStorage.removeItem(playerKey(code));
 
+// The host token proves this screen created the game. Kept on this device only.
+const hostKey = (code) => `ir_host_${code.toUpperCase()}`;
+export const getHostToken = (code) => localStorage.getItem(hostKey(code));
+export const setHostToken = (code, t) => localStorage.setItem(hostKey(code), t);
+export const hostApi = (code, action, { method = "POST", body } = {}) =>
+  api(`/host/rooms/${code}/${action}`, { method, body, headers: { "X-Host-Token": getHostToken(code) || "" } });
+
+export const joinUrl = () => `${window.location.host}/join`;
 export const joinLink = (code) => `${window.location.origin}/join/${code}`;
 
-export const invitationText = (code, title) =>
-  `You're invited to play THE EMPLOYABLES!\nPlay. Learn. Level Up.\n\nGame: ${title}\nRoom code: ${code}\nJoin here: ${joinLink(code)}\n\nOpen the link on your phone, tablet or computer, choose a nickname and you're in. No download or account needed.`;
+export const ordinal = (n) => {
+  const s = ["th", "st", "nd", "rd"], v = n % 100;
+  return n + (s[(v - 20) % 10] || s[v] || s[0]);
+};
 
-export const DIFFICULTY_LABEL = { foundation: "Foundation", intermediate: "Intermediate", advanced: "Advanced", mixed: "Mixed" };
-export const timerLabel = (t) => (t ? `${t} seconds` : "Unlimited – trainer controlled");
-export const fmtDate = (s) => (s ? new Date(s).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" }) : "–");
-export const fmtDateTime = (s) => (s ? new Date(s).toLocaleString("en-GB", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }) : "–");
+export const LEVEL_LABEL = { mixed: "Mixed levels", foundation: "Easier", intermediate: "Medium", advanced: "Harder" };
+export const paceLabel = (t) => (t ? `${t} seconds per question` : "The host moves on when everyone's ready");
+
+export const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;

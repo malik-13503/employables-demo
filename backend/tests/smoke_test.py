@@ -1,6 +1,6 @@
 """End-to-end smoke test of the live game over real WebSockets.
 
-Run with the server on :8000:  python tests/smoke_test.py
+Run with the server on :8000:  python tests/smoke_test.py [baseUrl]
 """
 import asyncio
 import json
@@ -20,110 +20,140 @@ def check(cond, msg):
         raise SystemExit(1)
 
 
+class Client:
+    """Keeps the latest state pushed to one WebSocket."""
+
+    def __init__(self, ws):
+        self.ws, self.last = ws, None
+
+    async def wait(self, cond, timeout=4):
+        if self.last and cond(self.last):
+            return self.last
+        end = asyncio.get_event_loop().time() + timeout
+        while True:
+            left = end - asyncio.get_event_loop().time()
+            if left <= 0:
+                return self.last
+            try:
+                m = json.loads(await asyncio.wait_for(self.ws.recv(), left))
+            except asyncio.TimeoutError:
+                return self.last
+            if m.get("type") == "state":
+                self.last = m
+                if cond(m):
+                    return m
+
+
+async def connect(code, hello):
+    w = await websockets.connect(f"{WS}/ws/rooms/{code}", additional_headers={"Origin": BASE})
+    await w.send(json.dumps(hello))
+    return Client(w)
+
+
 async def main():
-    async with httpx.AsyncClient(base_url=BASE, headers=H) as t:
-        r = await t.post("/api/auth/login", json={"email": "trainer.leeds@employables.demo", "password": "wrong"})
-        check(r.status_code == 401, "wrong password rejected")
-        r = await t.post("/api/auth/login", json={"email": "trainer.leeds@employables.demo", "password": "Trainer-Demo-2026"})
-        check(r.status_code == 200 and "httponly" in r.headers["set-cookie"].lower(), "trainer login sets httpOnly cookie")
-        r = await httpx.AsyncClient(base_url=BASE).post("/api/trainer/rooms", json={}, cookies=t.cookies)
-        check(r.status_code == 403, "request without CSRF header blocked")
-        r = await t.post("/api/trainer/rooms", json={"game_id": "interview-roulette", "length": 10, "difficulty": "mixed", "timer": 0})
-        check(r.status_code == 200, "room created")
-        code = r.json()["code"]
+    async with httpx.AsyncClient(base_url=BASE, headers=H) as c:
+        r = await httpx.AsyncClient(base_url=BASE).post("/api/rooms", json={})
+        check(r.status_code == 403, "request without the site header is blocked")
+        r = await c.post("/api/rooms", json={"length": 10, "difficulty": "mixed", "timer": 7})
+        check(r.status_code == 400, "invalid settings rejected")
+        r = await c.post("/api/rooms", json={"length": 10, "difficulty": "mixed", "timer": 0})
+        check(r.status_code == 200 and r.json()["host_token"], "host creates a game without an account")
+        code, host_token = r.json()["code"], r.json()["host_token"]
+        HH = {**H, "X-Host-Token": host_token}
 
-        async with httpx.AsyncClient(base_url=BASE, headers=H) as pub:
-            toks = []
-            for nick in ["QuickThinker", "SkyHigh", "NovaStar"]:
-                r = await pub.post(f"/api/rooms/{code}/join", json={"nickname": nick, "learner_code": "TEST-1" if nick == "SkyHigh" else None})
-                toks.append(r.json()["token"])
-            r = await pub.post(f"/api/rooms/{code}/join", json={"nickname": "skyhigh"})
-            check(r.status_code == 400, "duplicate nickname rejected")
-            r = await pub.post(f"/api/rooms/{code}/join", json={"nickname": "me@mail.com"})
-            check(r.status_code == 400, "email as nickname rejected")
+        r = await c.post(f"/api/host/rooms/{code}/start", headers={**H, "X-Host-Token": "nope"})
+        check(r.status_code == 403, "host controls refuse a wrong host token")
 
-        cookie = "; ".join(f"{k}={v}" for k, v in t.cookies.items())
-        tws = await websockets.connect(f"{WS}/ws/rooms/{code}?role=trainer", additional_headers={"Cookie": cookie, "Origin": BASE})
-        players = []
-        for tok in toks:
-            w = await websockets.connect(f"{WS}/ws/rooms/{code}", additional_headers={"Origin": BASE})
-            await w.send(json.dumps({"type": "hello", "token": tok}))
-            players.append(w)
+        toks = []
+        for nick in ["Margaret B", "Winston", "Jean"]:
+            r = await c.post(f"/api/rooms/{code}/join", json={"nickname": nick})
+            toks.append(r.json()["token"])
+        r = await c.post(f"/api/rooms/{code}/join", json={"nickname": "winston"})
+        check(r.status_code == 400 and "already called" in r.json()["detail"], f"duplicate name gets a helpful message: {r.json()['detail']}")
+        r = await c.post(f"/api/rooms/{code}/join", json={"nickname": "me@mail.com"})
+        check(r.status_code == 400, "email address as a name rejected")
+        r = await c.get("/api/rooms/NOPE99")
+        check(r.status_code == 404 and "check the code" in r.json()["detail"], "unknown code explained in plain words")
 
-        cache = {}
+        bad = await websockets.connect(f"{WS}/ws/rooms/{code}", additional_headers={"Origin": BASE})
+        await bad.send(json.dumps({"host_token": "wrong"}))
+        try:
+            await asyncio.wait_for(bad.recv(), 3)
+            await asyncio.wait_for(bad.recv(), 3)
+        except websockets.ConnectionClosed as e:
+            check(e.rcvd.code == 4403, "host screen refuses a wrong host token")
 
-        async def latest(w, cond, timeout=3):
-            end = asyncio.get_event_loop().time() + timeout
-            last = cache.get(id(w))
-            if last and cond(last):
-                return last
-            while True:
-                left = end - asyncio.get_event_loop().time()
-                if left <= 0:
-                    return last
-                try:
-                    m = json.loads(await asyncio.wait_for(w.recv(), left))
-                except asyncio.TimeoutError:
-                    return last
-                if m.get("type") == "state":
-                    last = cache[id(w)] = m
-                    if cond(m):
-                        return m
+        host = await connect(code, {"type": "hello", "host_token": host_token})
+        players = [await connect(code, {"type": "hello", "token": t}) for t in toks]
 
-        s = await latest(tws, lambda m: m["player_count"] == 3 and sum(p["active"] for p in m["players"]) == 3)
-        check(s and s["phase"] == "lobby", "trainer sees 3 connected players in lobby")
+        s = await host.wait(lambda m: m["player_count"] == 3 and sum(p["active"] for p in m["players"]) == 3)
+        check(s and s["phase"] == "lobby", "host sees 3 connected players in the lobby")
 
-        r = await t.post(f"/api/trainer/rooms/{code}/start")
-        check(r.status_code == 200 and r.json()["phase"] == "question", "trainer starts game")
-        ps = [await latest(w, lambda m: m["phase"] == "question") for w in players]
-        check(all(p and p["question"] for p in ps), "all phones received question 1 instantly")
-        check(all("correct_index" not in p["question"] for p in ps), "correct answer NOT sent to phones during question")
+        r = await c.post(f"/api/host/rooms/{code}/start", headers=HH)
+        check(r.status_code == 200 and r.json()["phase"] == "question", "host starts the game")
+        ps = [await p.wait(lambda m: m["phase"] == "question") for p in players]
+        check(all(p and p["question"] for p in ps), "every phone receives question 1 straight away")
+        check(all("correct_index" not in p["question"] for p in ps), "correct answer is NOT sent to phones before the reveal")
+        first_round = []
         for qi in range(10):
-            st = await latest(tws, lambda m: m["phase"] == "question" and m["q_index"] == qi)
+            st = await host.wait(lambda m: m["phase"] == "question" and m["q_index"] == qi)
+            first_round.append(st["question"]["id"])
             ci = st["question"]["correct_index"]
-            await players[0].send(json.dumps({"type": "answer", "q_index": qi, "choice": ci}))           # always right
-            await players[1].send(json.dumps({"type": "answer", "q_index": qi, "choice": (ci + 1) % 4}))  # always wrong
-            # player 2 does not answer
-            st = await latest(tws, lambda m: m["q_index"] == qi and m["phase"] == "question" and m["answered_count"] == 2)
-            check(st and st["answered_count"] == 2, f"Q{qi + 1}: trainer sees 2 of 3 answered, distribution {st['distribution']}")
-            await t.post(f"/api/trainer/rooms/{code}/reveal")
-            p0 = await latest(players[0], lambda m: m["phase"] == "reveal" and m["q_index"] == qi)
+            await players[0].ws.send(json.dumps({"type": "answer", "q_index": qi, "choice": ci}))            # always right
+            await players[1].ws.send(json.dumps({"type": "answer", "q_index": qi, "choice": (ci + 1) % 4}))   # always wrong
+            st = await host.wait(lambda m: m["q_index"] == qi and m["phase"] == "question" and m["answered_count"] == 2)
+            check(st and st["answered_count"] == 2, f"Q{qi + 1}: host sees 2 of 3 answered, split {st['distribution']}")
+            await c.post(f"/api/host/rooms/{code}/reveal", headers=HH)
+            p0 = await players[0].wait(lambda m: m["phase"] == "reveal" and m["q_index"] == qi)
+            check(p0["question"]["correct_index"] == ci and p0["question"]["explanation"], f"Q{qi + 1}: reveal shows the answer and explanation")
             if p0["me"]["boost_offer"]:
-                await players[0].send(json.dumps({"type": "boost", "kind": "coins"}))
-                b = await latest(players[0], lambda m: m["me"]["active_boost"] and m["me"]["active_boost"]["q_index"] == qi + 1)
-                check(b["me"]["active_boost"]["kind"] == "coins", f"Q{qi + 1}: Momentum boost chosen (Coin Boost)")
-            await t.post(f"/api/trainer/rooms/{code}/next")
+                await players[0].ws.send(json.dumps({"type": "boost", "kind": "coins"}))
+                b = await players[0].wait(lambda m: m["me"]["active_boost"] and m["me"]["active_boost"]["q_index"] == qi + 1)
+                check(b["me"]["active_boost"]["kind"] == "coins", f"Q{qi + 1}: 3 in a row earns a reward (100 extra points chosen)")
+            await c.post(f"/api/host/rooms/{code}/next", headers=HH)
 
-        fin = await latest(players[0], lambda m: m["phase"] == "finished")
-        check(fin and fin["phase"] == "finished", "game finished on phones")
-        check(fin["leaderboard"][0]["nickname"] == "QuickThinker", f"leaderboard winner correct ({fin['leaderboard'][0]})")
-        async with httpx.AsyncClient(base_url=BASE) as pub:
-            r = await pub.get(f"/api/rooms/{code}/my-results", headers={"X-Player-Token": toks[1]})
-            res = r.json()
-            check(res["correct"] == 0 and res["incorrect"] == 10 and len(res["review"]) == 10, "private results for wrong-answer player")
-            r = await pub.get(f"/api/rooms/{code}/my-results", headers={"X-Player-Token": toks[0]})
-            res0 = r.json()
-            check(res0["accuracy"] == 100 and res0["coins"] == 2050, f"perfect player: accuracy 100%, coins {res0['coins']} (expected 2050 incl. 3 Coin Boosts)")
-        r = await t.get(f"/api/trainer/rooms/{code}/results")
-        check(r.status_code == 200 and len(r.json()["participants"]) == 3, "session saved to database")
-        r = await t.get("/api/trainer/reports")
-        rep = r.json()
-        check(rep["overview"]["sessions_completed"] >= 5, f"reports include new session ({rep['overview']})")
-        check(all(s.get("branch_name") in (None, "Leeds") for s in rep["sessions"]), "Leeds trainer only sees Leeds sessions")
+        fin = await players[0].wait(lambda m: m["phase"] == "finished")
+        check(fin and fin["phase"] == "finished", "game finishes on every phone")
+        check(fin["leaderboard"][0]["nickname"] == "Margaret B", f"winner correct ({fin['leaderboard'][0]})")
+        r = await c.get(f"/api/rooms/{code}/my-results", headers={"X-Player-Token": toks[1]})
+        res = r.json()
+        check(res["correct"] == 0 and res["incorrect"] == 10 and len(res["review"]) == 10, "private results list every question to look again at")
+        r = await c.get(f"/api/rooms/{code}/my-results", headers={"X-Player-Token": toks[0]})
+        res0 = r.json()
+        check(res0["accuracy"] == 100 and res0["coins"] == 2050, f"perfect player: 100%, {res0['coins']} points (expected 2050 incl. 3 rewards)")
+        r = await c.get(f"/api/host/rooms/{code}/results", headers=HH)
+        rows = r.json()["players"]
+        check(r.status_code == 200 and [x["correct"] for x in rows] == [10, 0, 0], "host results table: correct answers per player")
 
-        # account sharing safeguard
-        async with httpx.AsyncClient(base_url=BASE, headers=H) as other:
-            await other.post("/api/auth/login", json={"email": "trainer.leeds@employables.demo", "password": "Trainer-Demo-2026"})
-        r = await t.get("/api/auth/me")
-        check(r.status_code == 401 and "another device" in r.json()["detail"], "first device signed out when account used elsewhere")
+        # Play again: same players, fresh scores, new questions, nobody rejoins
+        r = await c.post(f"/api/host/rooms/{code}/again", headers=HH)
+        check(r.status_code == 200 and r.json()["phase"] == "lobby" and r.json()["round"] == 2, "Play again returns everyone to the lobby")
+        lob = await players[0].wait(lambda m: m["phase"] == "lobby" and m["round"] == 2)
+        check(lob and lob["me"]["coins"] == 0 and lob["player_count"] == 3, "phones move to round 2 by themselves with scores reset")
+        await c.post(f"/api/host/rooms/{code}/start", headers=HH)
+        seen = set()
+        for qi in range(10):
+            st = await host.wait(lambda m: m["phase"] == "question" and m["q_index"] == qi)
+            seen.add(st["question"]["id"])
+            await c.post(f"/api/host/rooms/{code}/reveal", headers=HH)
+            await host.wait(lambda m: m["phase"] == "reveal" and m["q_index"] == qi)
+            await c.post(f"/api/host/rooms/{code}/next", headers=HH)
+        check(not seen & set(first_round), "round 2 uses completely different questions")
 
-        # suspended licence
-        async with httpx.AsyncClient(base_url=BASE, headers=H) as b:
-            await b.post("/api/auth/login", json={"email": "trainer.bradford@employables.demo", "password": "Trainer-Demo-2026"})
-            r = await b.post("/api/trainer/rooms", json={"game_id": "interview-roulette", "length": 10, "difficulty": "mixed", "timer": 20})
-            check(r.status_code == 403 and "suspended" in r.json()["detail"], "suspended branch cannot host")
-        for w in players + [tws]:
-            await w.close()
+        # Timed game closes early once everyone has answered
+        r = await c.post("/api/rooms", json={"length": 10, "difficulty": "foundation", "timer": 30})
+        code2, ht2 = r.json()["code"], r.json()["host_token"]
+        t2 = (await c.post(f"/api/rooms/{code2}/join", json={"nickname": "Helen"})).json()["token"]
+        p = await connect(code2, {"type": "hello", "token": t2})
+        await c.post(f"/api/host/rooms/{code2}/start", headers={**H, "X-Host-Token": ht2})
+        q = await p.wait(lambda m: m["phase"] == "question")
+        check(q["duration_ms"] == 30000, "timed game gives 30 seconds per question")
+        await p.ws.send(json.dumps({"type": "answer", "q_index": 0, "choice": 0}))
+        rv = await p.wait(lambda m: m["phase"] == "reveal", timeout=3)
+        check(rv and rv["phase"] == "reveal" and rv["duration_ms"] == 10000, "everyone answered: reveal straight away, shown for 10 seconds")
+
+        for w in players + [host, p]:
+            await w.ws.close()
     print("ALL SMOKE TESTS PASSED")
 
 

@@ -1,6 +1,6 @@
 """Live room engine.
 
-Every room lives on the server. Phones and the trainer console hold a WebSocket open and the server
+Every room lives on the server. Phones and the host screen hold a WebSocket open and the server
 pushes each person their own view of the game the moment anything changes (no polling).
 
 Game rules follow the prototype exactly:
@@ -8,25 +8,29 @@ Game rules follow the prototype exactly:
   * streak bonus: +25 for each extra correct answer in a row (max +100)
   * 3 correct in a row fills Momentum -> choose Hint / Second Chance / Streak Shield / Coin Boost for the next question
   * learning score = FIRST answer only. Boosts change coins and chances, never learning scores.
-Correct answers are never sent to phones until the trainer (or timer) reveals them.
+Correct answers are never sent to phones until the host (or timer) reveals them.
 """
 import asyncio
+import datetime as dt
 import json
 import random
 import secrets
 import time
 import uuid
 
-import db
+from questions import LEVELS, QUESTIONS
 
-REVEAL_MS = 5000
-LEADERBOARD_MS = 4000
+# Timed games give people time to read the explanation and the scores before moving on.
+REVEAL_MS = 10000
+LEADERBOARD_MS = 6000
 MAX_PLAYERS = 40
 CODE_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"  # no 0/O, 1/I/L
 BOOST_LABEL = {"hint": "Hint", "second_chance": "2nd chance", "shield": "Shield", "coins": "+100"}
-BOT_NAMES = ["Sam", "Priya", "Jordan", "Megan", "Tyrone", "Aisha", "Callum", "Zara", "Kofi", "Ellie", "Ravi", "Niamh",
-             "Dev", "Chloe", "Marcus", "Hana", "Liam", "Sofia", "Owen", "Amara", "Finn", "Leah", "Theo", "Maya", "Jamal",
-             "Erin", "Yusuf", "Grace", "Ollie", "Ines", "Kai", "Ruby", "Arjun", "Isla", "Noah", "Freya", "Ezra", "Lola"]
+BOT_NAMES = ["Margaret", "David", "Susan", "Winston", "Linda", "Rajesh", "Patricia", "Graham", "Gloria", "Kevin", "Jean",
+             "Desmond", "Anita", "Trevor", "Sunita", "Colin", "Helen", "Barry", "Elaine", "Hassan", "Pauline", "Keith",
+             "Yvonne", "Tony", "Carol", "Clive", "Denise", "Neil", "Shirley", "Roy", "Maureen", "Derek", "Angela", "Mohammed",
+             "Janet", "Brian", "Bev", "Eileen"]
+BOT_SUFFIX = " (demo)"
 BOT_ACCURACY = {"foundation": 0.82, "intermediate": 0.66, "advanced": 0.52}
 
 rooms: dict[str, "Room"] = {}
@@ -34,6 +38,10 @@ rooms: dict[str, "Room"] = {}
 
 def mono_ms():
     return time.monotonic() * 1000
+
+
+def now_iso():
+    return dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
 
 
 class Conn:
@@ -71,33 +79,35 @@ class Conn:
 
 
 class Player:
-    def __init__(self, nickname, learner_code=None, sim=False):
+    def __init__(self, nickname, sim=False):
         self.id = uuid.uuid4().hex[:12]
         self.token = secrets.token_urlsafe(24)
         self.nickname = nickname
-        self.learner_code = learner_code
         self.sim = sim
+        self.conns = 0
+        self.joined = time.time()
+        self.skill = random.uniform(-0.12, 0.12)
+        self.reset()
+
+    def reset(self):
+        """Fresh scores for a new round (used by Play again)."""
         self.coins = 0
         self.streak = 0
         self.momentum = 0
         self.active_boost = None  # {"kind", "q_index", "hidden"}
         self.boost_offer = False
         self.answers = {}  # q_index -> answer dict
-        self.conns = 0
-        self.joined = time.time()
-        self.skill = random.uniform(-0.12, 0.12)
         self.bot_plan = None  # (elapsed_ms, choice)
         self.bot_boost_at = None
 
 
 class Room:
-    def __init__(self, code, game, questions, length, difficulty, timer, trainer, branch_id):
+    def __init__(self, code, length, difficulty, timer):
         self.code = code
-        self.game_id, self.game_title = game["id"], game["title"]
-        self.trainer_id, self.trainer_name = trainer["id"], trainer["name"]
-        self.branch_id = branch_id
+        self.host_token = secrets.token_urlsafe(24)
         self.length, self.difficulty, self.timer = length, difficulty, timer
-        self.questions = questions
+        self.questions = pick_questions(length, difficulty)
+        self.round = 1
         self.phase = "lobby"
         self.q_index = -1
         self.paused = False
@@ -110,7 +120,6 @@ class Room:
         self.created_at = time.time()
         self.started_at = None
         self.finished_at = None
-        self.session_id = None
         self.last_activity = time.time()
         self._bcast_scheduled = False
         self._ticker = asyncio.get_running_loop().create_task(self._tick())
@@ -144,19 +153,19 @@ class Room:
         return b if b and b["q_index"] == qi else None
 
     # ------------------------------------------------------------------ players
-    def add_player(self, nickname, learner_code=None, sim=False):
+    def add_player(self, nickname, sim=False):
         nick = " ".join(nickname.split())[:16]
         if len(nick) < 2:
-            raise ValueError("Please choose a nickname of at least 2 characters.")
+            raise ValueError("Please type a name with at least 2 letters.")
         if "@" in nick or sum(ch.isdigit() for ch in nick) >= 7:
-            raise ValueError("Please use a nickname, not an email address or phone number.")
+            raise ValueError("Please type just a first name – not an email address or phone number.")
         if self.phase == "finished":
-            raise ValueError("This game has finished. Ask your trainer for a new room code.")
+            raise ValueError("This game has finished. Please ask the host for the new game code.")
         if len(self.players) >= MAX_PLAYERS:
-            raise ValueError(f"This room is full ({MAX_PLAYERS} players).")
+            raise ValueError(f"Sorry, this game is full ({MAX_PLAYERS} players).")
         if any(p.nickname.lower() == nick.lower() for p in self.players.values()):
-            raise ValueError("That nickname is already taken in this room – try another.")
-        p = Player(nick, (learner_code or "").strip().upper()[:20] or None, sim)
+            raise ValueError(f"Someone here is already called {nick}. Try adding an initial, like \"{nick[:13]} B\".")
+        p = Player(nick, sim)
         self.players[p.id] = p
         self.by_token[p.token] = p
         if sim and self.phase == "question":
@@ -167,13 +176,13 @@ class Room:
 
     def add_bots(self, n):
         used = {p.nickname.lower() for p in self.players.values()}
-        names = [b for b in BOT_NAMES if f"{b} (sim)".lower() not in used]
+        names = [b for b in BOT_NAMES if f"{b}{BOT_SUFFIX}".lower() not in used]
         random.shuffle(names)
         added = 0
         for name in names[:n]:
             if len(self.players) >= MAX_PLAYERS:
                 break
-            self.add_player(f"{name} (sim)"[:16], sim=True)
+            self.add_player(f"{name}{BOT_SUFFIX}"[:16], sim=True)
             added += 1
         return added
 
@@ -182,9 +191,30 @@ class Room:
         if self.phase != "lobby":
             raise ValueError("The game has already started.")
         if not self.players:
-            raise ValueError("Wait for at least one participant to join.")
-        self.started_at = db.now_iso()
+            raise ValueError("Wait for at least one player to join.")
+        self.started_at = now_iso()
         self._open(0)
+
+    def play_again(self):
+        """Back to the lobby with the same players and a fresh set of questions – nobody has to rejoin."""
+        if self.phase != "finished":
+            raise ValueError("Finish this game first.")
+        recent = {q["id"] for q in self.questions}
+        self.questions = pick_questions(self.length, self.difficulty, avoid=recent)
+        for p in self.players.values():
+            p.reset()
+        self.round += 1
+        self.phase = "lobby"
+        self.q_index = -1
+        self.paused = False
+        self.elapsed = 0.0
+        self.duration = None
+        self.played = 0
+        self.started_at = self.finished_at = None
+        self.touch()
+        if self._ticker.done():
+            self._ticker = asyncio.get_running_loop().create_task(self._tick())
+        self.schedule_broadcast()
 
     def _open(self, i):
         self.q_index = i
@@ -205,13 +235,13 @@ class Room:
         if self.phase != "question" or qi != self.q_index:
             return "This question has closed."
         if self.paused:
-            return "The game is paused – your trainer will resume shortly."
+            return "The game is paused – the host will carry on shortly."
         q = self.q
         if not isinstance(choice, int) or not 0 <= choice < len(q["options"]):
             return "That isn't a valid answer."
         boost = self.boost_for(p, qi)
         if boost and boost["kind"] == "hint" and choice == boost["hidden"]:
-            return "That option was removed by your Hint."
+            return "That answer was taken away by your hint."
         a = p.answers.get(qi)
         if a is None:
             a = {"choice": choice, "final": choice, "ms": self.elapsed, "retry_pending": False, "retry_choice": None}
@@ -220,10 +250,10 @@ class Room:
             p.answers[qi] = a
         elif a["retry_pending"]:
             if choice == a["choice"]:
-                return "Pick a different answer for your Second Chance."
+                return "Please pick a different answer for your second try."
             a.update(retry_pending=False, retry_choice=choice, final=choice, ms=self.elapsed)
         else:
-            return "Your answer is already locked in."
+            return "Your answer has already been sent."
         self.touch()
         if self.timer and self.answered_count() == len(self.players):
             self.reveal()  # everyone has answered: no need to wait for the clock
@@ -233,9 +263,9 @@ class Room:
 
     def choose_boost(self, p: Player, kind: str):
         if kind not in BOOST_LABEL:
-            return "Unknown boost."
+            return "Unknown reward."
         if not p.boost_offer or self.phase not in ("reveal", "leaderboard") or self.q_index >= len(self.questions) - 1:
-            return "That boost has expired."
+            return "That reward has run out of time."
         nq = self.questions[self.q_index + 1]
         hidden = None
         if kind == "hint":
@@ -328,12 +358,9 @@ class Room:
         self.phase = "finished"
         self.paused = False
         self.duration = None
-        self.finished_at = db.now_iso()
+        self.finished_at = now_iso()
         self.touch()
-        try:
-            self.persist()
-        finally:
-            self.schedule_broadcast()
+        self.schedule_broadcast()
 
     def _advance_timed(self):
         if self.phase == "question":
@@ -387,7 +414,7 @@ class Room:
     # ------------------------------------------------------------------ server clock
     async def _tick(self):
         last = mono_ms()
-        while self.phase != "finished":
+        while self.phase != "finished" and self.code in rooms:
             await asyncio.sleep(0.1)
             t = mono_ms()
             dt, last = t - last, t
@@ -418,7 +445,7 @@ class Room:
         return v
 
     def _base(self):
-        return {"type": "state", "code": self.code, "game_title": self.game_title, "game_id": self.game_id, "phase": self.phase,
+        return {"type": "state", "code": self.code, "round": self.round, "phase": self.phase,
                 "paused": self.paused, "q_index": self.q_index, "total": len(self.questions), "timer": self.timer,
                 "remaining_ms": self.remaining_ms(), "duration_ms": self.duration, "player_count": len(self.players),
                 "answered_count": self.answered_count(), "difficulty": self.difficulty, "length": self.length,
@@ -446,12 +473,11 @@ class Room:
                 d["my_answer"] = None
         return d
 
-    def trainer_view(self, lb=None):
+    def host_view(self, lb=None):
         d = self._base()
         lb = lb if lb is not None else self.leaderboard()
         d["leaderboard"] = lb
         d["is_last_question"] = self.q_index >= len(self.questions) - 1
-        d["trainer_name"] = self.trainer_name
         d["question"] = self._question_view(full=True)
         dist = [0, 0, 0, 0]
         if self.phase in ("question", "reveal", "leaderboard"):
@@ -466,7 +492,8 @@ class Room:
             boost = BOOST_LABEL[b["kind"]] if b and b["q_index"] >= self.q_index and self.phase != "finished" else None
             a = p.answers.get(self.q_index)
             players.append({"nickname": p.nickname, "active": p.sim or p.conns > 0, "sim": p.sim,
-                            "answered": bool(a and not a.get("retry_pending")), "momentum": p.momentum, "boost": boost})
+                            "answered": bool(a and not a.get("retry_pending")), "momentum": p.momentum, "boost": boost,
+                            "coins": p.coins, "correct": sum(1 for x in p.answers.values() if x.get("correct"))})
         d["players"] = players
         return d
 
@@ -480,12 +507,12 @@ class Room:
     def _broadcast(self):
         self._bcast_scheduled = False
         lb = self.leaderboard()
-        trainer_text = None
+        host_text = None
         for c in list(self.conns):
             try:
-                if c.role == "trainer":
-                    trainer_text = trainer_text or json.dumps(self.trainer_view(lb))
-                    c.push_state(trainer_text)
+                if c.role == "host":
+                    host_text = host_text or json.dumps(self.host_view(lb))
+                    c.push_state(host_text)
                 else:
                     p = self.players.get(c.player_id)
                     if p:
@@ -494,8 +521,8 @@ class Room:
                 print("broadcast error", repr(e))
 
     def view_for(self, c: Conn):
-        if c.role == "trainer":
-            return self.trainer_view()
+        if c.role == "host":
+            return self.host_view()
         return self.player_view(self.players[c.player_id])
 
     # ------------------------------------------------------------------ results
@@ -521,25 +548,6 @@ class Room:
                 "accuracy": round(100 * correct / played) if played else 0, "answered": correct + incorrect,
                 "questions_played": played, "correct": correct, "incorrect": incorrect, "unanswered": unanswered, "review": review}
 
-    def persist(self):
-        if self.session_id:
-            return
-        sid = uuid.uuid4().hex[:12]
-        played = self.questions[: self.played]
-        with db.tx() as c:
-            c.execute("INSERT INTO game_sessions(id,room_code,game_id,game_title,branch_id,trainer_id,length,difficulty,timer,started_at,finished_at,questions_json,participants) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                      (sid, self.code, self.game_id, self.game_title, self.branch_id, self.trainer_id, self.length, self.difficulty, self.timer,
-                       self.started_at, self.finished_at, json.dumps(played), len(self.players)))
-            for p in self.players.values():
-                c.execute("INSERT INTO session_players(id,session_id,nickname,learner_code,coins,sim) VALUES(?,?,?,?,?,?)",
-                          (p.id, sid, p.nickname, p.learner_code, p.coins, int(p.sim)))
-                for i, q in enumerate(played):
-                    a = p.answers.get(i)
-                    c.execute("INSERT INTO answers(session_id,player_id,q_index,question_id,topic,difficulty,choice,correct,game_correct,coins,boost,answer_ms) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
-                              (sid, p.id, i, q["id"], q["topic"], q["difficulty"], a["choice"] if a else -1, int(bool(a and a.get("correct"))),
-                               int(bool(a and a.get("game_correct"))), a.get("coins", 0) if a else 0, a.get("boost") if a else None,
-                               int(a["ms"]) if a else None))
-        self.session_id = sid
 
 
 def new_code():
@@ -549,16 +557,16 @@ def new_code():
             return code
 
 
-def pick_questions(game_id, length, difficulty):
-    """Random questions for a room. Mixed games use the prototype's split (10: 3/3/4, 20: 7/7/6)."""
-    pool = db.q("SELECT * FROM questions WHERE game_id=? AND active=1", game_id)
-    for r in pool:
-        r["options"] = json.loads(r["options"])
-    by = {"foundation": [], "intermediate": [], "advanced": []}
+def pick_questions(length, difficulty, avoid=()):
+    """Random questions for a room. Mixed games use the prototype's split (10: 3/3/4, 20: 7/7/6).
+    Questions in `avoid` (the last round's) go to the back of the queue so Play again feels fresh."""
+    pool = [dict(q) for q in QUESTIONS]
+    by = {d: [] for d in LEVELS}
     for r in pool:
         by.setdefault(r["difficulty"], []).append(r)
     for v in by.values():
         random.shuffle(v)
+        v.sort(key=lambda r: r["id"] in avoid)
     if difficulty == "mixed":
         plan = {10: (3, 3, 4), 20: (7, 7, 6)}.get(length, (length // 3, length // 3, length - 2 * (length // 3)))
         chosen = []
@@ -571,6 +579,7 @@ def pick_questions(game_id, length, difficulty):
         ids = {c["id"] for c in chosen}
         rest = [r for r in pool if r["id"] not in ids]
         random.shuffle(rest)
+        rest.sort(key=lambda r: r["id"] in avoid)
         chosen += rest[: length - len(chosen)]
     order = {"foundation": 0, "intermediate": 1, "advanced": 2}
     if difficulty == "mixed":

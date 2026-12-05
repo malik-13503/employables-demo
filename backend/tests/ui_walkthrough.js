@@ -1,5 +1,5 @@
-// Plays a full live game in real browsers (1 trainer + 3 phones + simulated players) and saves screenshots.
-// Usage: node tests/ui_walkthrough.js [baseUrl] [outDir] [scale]
+// Plays a full live game in real browsers – the host screen plus three different phones and ten demo players –
+// and saves screenshots of every step.  Usage: node tests/ui_walkthrough.js [baseUrl] [outDir] [scale]
 const { chromium, devices } = require("playwright");
 const fs = require("fs");
 
@@ -19,134 +19,180 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     page.on("console", (m) => m.type() === "error" && errors.push(`${who}: ${m.text()}`));
     page.on("pageerror", (e) => errors.push(`${who}: ${e.message}`));
   };
-  const tctx = await browser.newContext({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: SCALE });
-  const t = await tctx.newPage();
-  watch(t, "trainer");
-  const shot = async (page, name, full = false) => { await sleep(450); await page.screenshot({ path: `${OUT}/${name}.png`, fullPage: full }); console.log("shot", name); };
+  const shot = async (page, name, full = false) => {
+    await sleep(500);
+    // nothing may ever push a phone screen wider than the phone (it would make the browser zoom out)
+    const o = await page.evaluate(() => ({ sw: document.documentElement.scrollWidth, cw: document.documentElement.clientWidth }));
+    if (o.sw > o.cw + 1) errors.push(`${name}: page is ${o.sw}px wide on a ${o.cw}px screen`);
+    await page.screenshot({ path: `${OUT}/${name}.png`, fullPage: full });
+    console.log("shot", name);
+  };
 
-  // Landing
-  await t.goto(BASE + "/");
-  await shot(t, "01-landing");
+  // ---- Home, on a laptop and a phone
+  const hctx = await browser.newContext({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: SCALE });
+  const h = await hctx.newPage();
+  watch(h, "host");
+  await h.goto(BASE + "/");
+  await h.waitForSelector('[data-testid="home-join"]');
+  await shot(h, "01-home-desktop");
 
-  // Trainer sign in with demo account
-  await t.goto(BASE + "/trainer/login");
-  await t.waitForSelector('[data-testid="demo-accounts"]');
-  await shot(t, "02-trainer-login", true);
-  await t.click('[data-testid="demo-account-trainer-trainer.leeds"]');
-  await t.click('[data-testid="trainer-login-submit-button"]');
-  await t.waitForSelector('[data-testid="game-selection-grid"] >> text=Interview Roulette');
-  await shot(t, "03-trainer-dashboard", true);
+  // ---- Host creates a game (no account)
+  await h.click('[data-testid="home-host"]');
+  await h.waitForSelector('[data-testid="create-game"]');
+  await shot(h, "02-host-setup", true);
+  await h.click('[data-testid="create-game"]');
+  await h.waitForSelector('[data-testid="host-lobby"]');
+  const code = (await h.textContent('[data-testid="host-room-code"]')).trim();
+  const hostToken = await h.evaluate((c) => localStorage.getItem(`ir_host_${c}`), code);
+  console.log("game", code);
+  await shot(h, "03-host-lobby-empty");
 
-  // Set up Interview Roulette, trainer-controlled (untimed) so the walkthrough is predictable
-  await t.click('[data-testid="game-selection-card-2"]');
-  await t.click('[data-testid="setup-timer-0"]');
-  await shot(t, "04-game-setup", true);
-  await t.click('[data-testid="create-room-submit-button"]');
-  await t.waitForSelector('[data-testid="trainer-lobby-stage"]');
-  const code = (await t.textContent('[data-testid="room-code-display"]')).trim();
-  console.log("room", code);
-  await shot(t, "05-console-lobby-empty");
-
-  // Three phones join
-  const names = ["QuickThinker", "SkyHigh", "NovaStar"];
+  // ---- Three phones join
+  const players = [
+    { name: "Margaret", device: devices["iPhone 13"] },
+    { name: "Winston", device: devices["Pixel 5"] },
+    { name: "Jean", device: devices["iPhone SE"] },
+  ];
   const phones = [];
-  for (const [i, n] of names.entries()) {
-    const ctx = await browser.newContext({ ...devices["iPhone 13"] });
-    const p = await ctx.newPage();
-    watch(p, n);
-    await p.goto(`${BASE}/join/${code}`);
-    await p.fill('[data-testid="participant-nickname-input"]', n);
-    if (i === 1) await p.fill('[data-testid="participant-learner-code-input"]', "LD-001");
-    if (i === 0) await shot(p, "06-phone-join");
-    await p.click('[data-testid="participant-join-submit-button"]');
-    await p.waitForSelector('[data-testid="player-lobby"]');
-    phones.push(p);
+  for (const [i, p] of players.entries()) {
+    const ctx = await browser.newContext({ ...p.device });
+    const pg = await ctx.newPage();
+    watch(pg, p.name);
+    if (i === 0) {
+      await pg.goto(BASE + "/");
+      await shot(pg, "04-phone-home");
+      await pg.click('[data-testid="home-join"]');
+      await pg.fill('[data-testid="join-code-input"]', code.toLowerCase());
+      await shot(pg, "05-phone-join-code");
+      await pg.click('[data-testid="join-code-next"]');
+    } else {
+      await pg.goto(`${BASE}/join/${code}`); // the QR code opens this link
+    }
+    await pg.waitForSelector('[data-testid="join-name-input"]');
+    await pg.fill('[data-testid="join-name-input"]', p.name);
+    if (i === 0) await shot(pg, "06-phone-join-name");
+    await pg.click('[data-testid="join-submit"]');
+    await pg.waitForSelector('[data-testid="player-lobby"]');
+    phones.push(pg);
   }
-  await phones[0].waitForSelector('[data-testid="live-status"][data-status="live"]');
-  await shot(phones[0], "07-phone-lobby");
+  await shot(phones[0], "07-phone-lobby", true);
 
-  // Simulated players to fill the room
-  await t.click('[data-testid="trainer-add-bots-button"]');
-  await t.waitForFunction(() => document.querySelector('[data-testid="participant-count"]')?.textContent.trim() === "13");
-  await shot(t, "08-console-lobby-full");
+  // Winston turns on extra large text from the lobby
+  await phones[1].click('[data-testid="text-size-button"] >> nth=0');
+  await phones[1].waitForSelector('[data-testid="text-size-panel"]');
+  await shot(phones[1], "08-phone-text-size-panel");
+  await phones[1].click('[data-testid="text-size-xlarge"]');
 
-  const correctIndex = async () => (await (await tctx.request.get(`${BASE}/api/trainer/rooms/${code}/state`)).json()).question.correct_index;
+  // Ten demo players fill the room
+  await h.click('[data-testid="host-add-demo"]');
+  await h.waitForFunction(() => document.querySelector('[data-testid="host-player-count"]')?.textContent.trim() === "13 players");
+  await shot(h, "09-host-lobby-full");
+
+  // On a projector nobody can scroll: the whole question, every answer and the "why" must sit above the host's controls,
+  // on the common screen sizes. Checked on every question, before and after the answer is shown.
+  const SIZES = [{ width: 1280, height: 720 }, { width: 1920, height: 1080 }, { width: 1440, height: 900 }];
+  const fitsOnProjector = async (label, shots = false) => {
+    for (const vp of SIZES) {
+      await h.setViewportSize(vp);
+      await sleep(250);
+      const r = await h.evaluate(() => {
+        const bar = document.querySelector('[data-testid="host-controls"]').getBoundingClientRect().top;
+        const els = [...document.querySelectorAll('[data-testid="host-question"] [data-testid^="host-answer-"]:not([data-testid$="-count"]), [data-testid="host-explanation"]')];
+        const answered = document.querySelector('[data-testid="host-answered"]');
+        if (answered) els.push(answered.parentElement);
+        return { bar, bottom: Math.max(...els.map((e) => e.getBoundingClientRect().bottom)), wide: document.documentElement.scrollWidth > document.documentElement.clientWidth + 1 };
+      });
+      if (r.bottom > r.bar + 1) errors.push(`${label} at ${vp.width}x${vp.height}: the question goes under the host controls (${Math.round(r.bottom)}px > ${Math.round(r.bar)}px)`);
+      if (r.wide) errors.push(`${label} at ${vp.width}x${vp.height}: the host screen is wider than the window`);
+      if (shots && vp.width !== 1440) await shot(h, `${label}-${vp.width}x${vp.height}`);
+    }
+  };
+
+  const state = async () => (await (await hctx.request.get(`${BASE}/api/host/rooms/${code}/state`, { headers: { "X-Host-Token": hostToken } })).json());
   const L = "abcd";
+  const answer = async (pg, choice, ci, name) => {
+    let pickIdx = choice;
+    if (!(await pg.$(`[data-testid="answer-${L[pickIdx]}"]`))) pickIdx = [0, 1, 2, 3].find((k) => k !== ci && k !== choice); // hidden by a hint
+    await pg.click(`[data-testid="answer-${L[pickIdx]}"]`);
+    if (name) await shot(pg, name);
+    await pg.click('[data-testid="confirm-answer"]');
+    await pg.waitForSelector('[data-testid="answer-sent"]');
+  };
 
-  await t.click('[data-testid="trainer-start-game-button"]');
+  await h.click('[data-testid="host-primary"]'); // Start the game
   for (let qi = 0; qi < 10; qi++) {
-    await t.waitForFunction((q) => document.querySelector('[data-testid="trainer-question-progress"]')?.textContent.includes(`Question ${q + 1} of`), qi);
+    await h.waitForFunction((q) => document.querySelector('[data-testid="host-progress"]')?.textContent.includes(`Question ${q + 1} `), qi);
     await phones[0].waitForSelector('[data-testid="answer-options"]');
-    const ci = await correctIndex();
-    if (qi === 0) await shot(phones[0], "09-phone-question");
-    if (qi === 3) await shot(phones[0], "15-phone-hint-active");
-    // QuickThinker always right, SkyHigh right on even questions, NovaStar usually wrong
-    const pick = (p, choice) => p.click(`[data-testid="answer-option-${L[choice]}"]:not([disabled])`).catch(async () => {
-      // option hidden by a Hint – choose another wrong one
-      for (let k = 0; k < 4; k++) if (k !== choice && k !== ci) { try { await p.click(`[data-testid="answer-option-${L[k]}"]:not([disabled])`, { timeout: 800 }); return; } catch {} }
-    });
-    await pick(phones[0], ci);
-    await pick(phones[1], qi % 2 === 0 ? ci : (ci + 1) % 4);
-    await pick(phones[2], qi === 4 ? ci : (ci + 2) % 4);
-    if (qi === 0) { await sleep(300); await shot(phones[0], "10-phone-locked-in"); }
-    await t.waitForFunction(() => /13 of 13 participants answered/.test(document.querySelector('[data-testid="trainer-answered-count"]')?.textContent || ""), null, { timeout: 15000 });
-    if (qi === 0) await shot(t, "11-console-question-live");
-    await t.click('[data-testid="trainer-close-reveal-button"]');
-    await phones[0].waitForSelector('[data-testid="reveal-result-banner"]');
+    const s = await state();
+    const ci = s.question.correct_index;
+    if (qi === 0) { await shot(phones[0], "10-phone-question"); await shot(phones[1], "11-phone-question-extra-large-text"); await shot(h, "12-host-question"); }
+    if (qi === 3) await shot(phones[0], "17-phone-hint-active");
+    // Margaret is always right, Winston is right on even questions, Jean is usually wrong
+    await answer(phones[0], ci, ci, qi === 0 ? "13-phone-answer-chosen" : null);
+    if (qi === 0) await shot(phones[0], "14-phone-answer-sent");
+    await answer(phones[1], qi % 2 === 0 ? ci : (ci + 1) % 4, ci);
+    await answer(phones[2], qi === 4 ? ci : (ci + 2) % 4, ci);
+    await h.waitForFunction(() => /13 of 13 have answered/.test(document.querySelector('[data-testid="host-answered"]')?.textContent || ""), null, { timeout: 20000 });
+    await fitsOnProjector(qi === 0 ? "15b-host-question" : `host question ${qi + 1}`, qi === 0);
+    if (qi === 0) await shot(h, "15-host-everyone-answered");
+    await h.click('[data-testid="host-primary"]'); // Show the answer
+    await phones[0].waitForSelector('[data-testid="result-banner"]');
+    await phones[2].waitForSelector('[data-testid="result-banner"]');
+    await fitsOnProjector(qi === 0 ? "16e-host-reveal" : `host answer ${qi + 1}`, qi === 0);
     if (qi === 0) {
-      await shot(t, "12-console-reveal");
-      await shot(phones[0], "13-phone-reveal-correct", true);
-      await shot(phones[2], "13b-phone-reveal-incorrect", true);
+      await shot(h, "16a-host-reveal");
+      await shot(phones[0], "16b-phone-right", true);
+      await shot(phones[2], "16c-phone-wrong", true);
     }
     if (qi === 2) {
-      await phones[0].waitForSelector('[data-testid="boost-picker"]');
-      await shot(phones[0], "14-phone-momentum-boost");
-      await phones[0].click('[data-testid="boost-option-hint"]');
-      await phones[0].waitForSelector('[data-testid="boost-ready"]');
+      await phones[0].waitForSelector('[data-testid="reward-chooser"]');
+      await shot(phones[0], "16d-phone-bonus-reward");
+      await phones[0].click('[data-testid="reward-hint"]');
+      await phones[0].waitForSelector('[data-testid="reward-ready"]');
     }
     if (qi === 4) {
-      await t.click('[data-testid="trainer-standings-button"]');
-      await t.waitForSelector('[data-testid="trainer-leaderboard-stage"]');
-      await phones[0].waitForSelector('[data-testid="player-leaderboard-view"]');
-      await shot(t, "16-console-standings");
-      await shot(phones[1], "17-phone-standings");
+      await h.click('[data-testid="host-show-scores"]');
+      await h.waitForSelector('[data-testid="host-scores"]');
+      await phones[1].waitForSelector('[data-testid="player-scores"]');
+      await shot(h, "18-host-scores");
+      await shot(phones[1], "19-phone-scores");
     }
     if (qi === 5) {
-      await t.click('[data-testid="trainer-pause-resume-button"]');
-      await phones[0].waitForSelector('[data-testid="player-paused-banner"]');
-      await shot(phones[0], "18-phone-paused");
-      await t.click('[data-testid="trainer-pause-resume-button"]');
+      await h.click('[data-testid="host-pause"]');
+      await phones[0].waitForSelector('[data-testid="player-paused"]');
+      await shot(phones[0], "20-phone-paused");
+      await shot(h, "21-host-paused");
+      await h.click('[data-testid="host-primary"]'); // Carry on
+      await h.waitForSelector('[data-testid="host-paused"]', { state: "detached" });
     }
-    await t.click('[data-testid="trainer-next-question-button"]');
+    await h.click('[data-testid="host-primary"]'); // Next question / See the final results
   }
-  await phones[0].waitForSelector('[data-testid="my-results-panel"]');
-  await shot(phones[0], "19-phone-results", true);
-  await phones[2].waitForSelector('[data-testid="my-results-panel"]');
-  await phones[2].click('[data-testid="results-review-incorrect-questions-button"]');
-  await shot(phones[2], "20-phone-results-review", true);
-  await t.waitForSelector('[data-testid="session-summary-table"]');
-  await shot(t, "21-console-session-summary", true);
+  await h.waitForSelector('[data-testid="host-results-table"]');
+  await shot(h, "22-host-final-results", true);
+  await phones[0].waitForSelector('[data-testid="my-results"]');
+  await shot(phones[0], "23-phone-results", true);
+  await phones[2].waitForSelector('[data-testid="review-toggle"]');
+  await phones[2].click('[data-testid="review-toggle"]');
+  await shot(phones[2], "24-phone-results-review", true);
 
-  await t.goto(BASE + "/trainer/reports");
-  await t.waitForSelector('[data-testid="reports-learner-table"]');
-  await shot(t, "22-trainer-reports", true);
+  // Play again: everyone goes back to the lobby without rejoining
+  await h.click('[data-testid="host-primary"]');
+  await phones[0].waitForFunction(() => /round 2/.test(document.querySelector('[data-testid="player-lobby"]')?.textContent || ""));
+  await shot(phones[0], "25-phone-round-2-lobby");
 
-  // Solo demo still works
+  // Practice on your own
   const solo = await (await browser.newContext({ ...devices["iPhone 13"] })).newPage();
-  watch(solo, "solo");
-  await solo.goto(BASE + "/play");
-  await solo.click('[data-testid="demo-start-button"]');
-  await solo.waitForSelector('[data-testid="demo-question-text"]');
-  await shot(solo, "23-solo-demo");
-
-  // Suspended licence view
-  const b = await (await browser.newContext({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: SCALE })).newPage();
-  await b.goto(BASE + "/trainer/login");
-  await b.click('[data-testid="demo-account-trainer-trainer.bradford"]');
-  await b.click('[data-testid="trainer-login-submit-button"]');
-  await b.waitForSelector('[data-testid="licence-banner"]');
-  await shot(b, "24-suspended-licence");
+  watch(solo, "practice");
+  await solo.goto(BASE + "/practice");
+  await solo.click('[data-testid="practice-start"]');
+  await solo.waitForSelector('[data-testid="practice-question"]');
+  await solo.click('[data-testid="practice-answer-b"]');
+  await shot(solo, "26-practice-question");
+  await solo.click('[data-testid="practice-confirm"]');
+  await solo.waitForSelector('[data-testid="practice-explanation"]');
+  await shot(solo, "27-practice-answer", true);
 
   console.log("CONSOLE ERRORS:", errors.length ? "\n" + errors.join("\n") : "none");
   await browser.close();
+  if (errors.length) process.exit(2);
 })().catch((e) => { console.error("FAILED", e); console.log("errors so far", errors); process.exit(1); });
