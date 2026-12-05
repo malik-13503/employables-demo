@@ -2,6 +2,8 @@
 
 A working demo built on the client's prototype design, rebuilt to be truly live.
 
+**Live demo:** https://interview-roulette-production.up.railway.app (hosted on Railway, EU region). Demo data resets whenever the service restarts.
+
 ## What it shows
 - **Real multiplayer**: phones and the trainer console update instantly over WebSockets (the prototype polled every 900 ms).
 - **Server-side game clock**: timed questions close, reveal and advance on the server; they close early once everyone has answered.

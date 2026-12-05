@@ -11,7 +11,10 @@ const errors = [];
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 (async () => {
-  const browser = await chromium.launch();
+  // Remote URLs go through the HTTPS proxy when one is configured (local runs connect directly)
+  const proxy = process.env.HTTPS_PROXY || process.env.https_proxy;
+  const remote = !/^http:\/\/(127\.0\.0\.1|localhost)/.test(BASE);
+  const browser = await chromium.launch(remote && proxy ? { proxy: { server: proxy } } : {});
   const watch = (page, who) => {
     page.on("console", (m) => m.type() === "error" && errors.push(`${who}: ${m.text()}`));
     page.on("pageerror", (e) => errors.push(`${who}: ${e.message}`));
