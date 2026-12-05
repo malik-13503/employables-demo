@@ -1,0 +1,53 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  :root {
+    --background: 224 39% 7%; --foreground: 214 32% 91%;
+    --card: 222 47% 11%; --card-foreground: 214 32% 91%;
+    --popover: 222 47% 11%; --popover-foreground: 214 32% 91%;
+    --primary: 243 75% 59%; --primary-foreground: 0 0% 100%;
+    --secondary: 217 33% 17%; --secondary-foreground: 214 32% 91%;
+    --muted: 217 33% 17%; --muted-foreground: 215 20% 65%;
+    --accent: 217 33% 17%; --accent-foreground: 214 32% 91%;
+    --destructive: 347 77% 50%; --destructive-foreground: 0 0% 100%;
+    --border: 217 33% 20%; --input: 217 33% 22%; --ring: 43 96% 56%;
+    --radius: 0.85rem;
+  }
+  * { @apply border-border; }
+  body {
+    margin: 0; background: #0b0f19; color: #e2e8f0;
+    font-family: "Plus Jakarta Sans", system-ui, sans-serif;
+    -webkit-font-smoothing: antialiased; -moz-osx-font-smoothing: grayscale;
+  }
+}
+
+.font-num { font-family: "JetBrains Mono", ui-monospace, monospace; font-variant-numeric: tabular-nums; font-feature-settings: "tnum"; }
+
+.emp-bg {
+  background-color: #0b0f19;
+  background-image:
+    radial-gradient(ellipse 80% 50% at 10% -10%, #4f46e538, #0000 60%),
+    radial-gradient(ellipse 60% 40% at 100% 0, #06b6d41f, #0000 60%),
+    radial-gradient(ellipse 60% 50% at 50% 110%, #f59e0b14, #0000 60%);
+  min-height: 100vh;
+}
+.emp-grid { background-image: linear-gradient(#94a3b80d 1px, #0000 0), linear-gradient(90deg, #94a3b80d 1px, #0000 0); background-size: 44px 44px; }
+.emp-rise { animation: emp-rise .5s cubic-bezier(.2,.8,.2,1) both; }
+.emp-urgent { animation: emp-pulse-ring .8s ease-in-out infinite; }
+@keyframes emp-rise { 0% { opacity: 0; transform: translateY(14px); } to { opacity: 1; transform: none; } }
+@keyframes emp-pulse-ring { 0%, to { opacity: 1; } 50% { opacity: .55; } }
+@keyframes emp-live { 0%, to { opacity: 1; } 50% { opacity: .35; } }
+.emp-live-dot { animation: emp-live 1.6s ease-in-out infinite; }
+
+@media (prefers-reduced-motion: reduce) {
+  .emp-rise, .emp-urgent, .emp-live-dot { animation: none !important; }
+}
+
+@media print {
+  .no-print, header { display: none !important; }
+  * { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  [data-print="learner"] .print-group-only { display: none !important; }
+  .overflow-y-auto { max-height: none !important; overflow: visible !important; }
+}
