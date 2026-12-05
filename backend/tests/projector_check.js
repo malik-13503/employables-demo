@@ -57,6 +57,7 @@ const problems = [];
       if (s.phase === "finished") break;
       const q = s.question;
       await page.waitForFunction((text) => document.querySelector('[data-testid="host-question-text"]')?.textContent === text && document.querySelector('[data-testid="host-question"]')?.dataset.reveal === "false", q.question);
+      await page.waitForSelector('[data-testid="spin-reveal"]', { state: "detached", timeout: 10000 });
       await check(`${q.id} question`);
       await host("reveal");
       await page.waitForSelector('[data-testid="host-explanation"]');

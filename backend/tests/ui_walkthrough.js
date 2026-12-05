@@ -122,6 +122,14 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   await h.click('[data-testid="host-primary"]'); // Start the game
   for (let qi = 0; qi < 10; qi++) {
     await h.waitForFunction((q) => document.querySelector('[data-testid="host-progress"]')?.textContent.includes(`Question ${q + 1} `), qi);
+    // the big screen spins the topic wheel before each question
+    if (qi === 0) {
+      await h.waitForSelector('[data-testid="spin-reveal"]');
+      await shot(h, "11b-host-wheel-spinning");
+      await h.waitForSelector('[data-testid="spin-reveal"][data-landed="true"]');
+      await shot(h, "11c-host-wheel-landed");
+    }
+    await h.waitForSelector('[data-testid="spin-reveal"]', { state: "detached", timeout: 10000 });
     await phones[0].waitForSelector('[data-testid="answer-options"]');
     const s = await state();
     const ci = s.question.correct_index;
@@ -168,6 +176,10 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     await h.click('[data-testid="host-primary"]'); // Next question / See the final results
   }
   await h.waitForSelector('[data-testid="host-results-table"]');
+  await h.waitForSelector('[data-testid="confetti"]');
+  await sleep(900);
+  await shot(h, "21b-host-celebration");
+  await sleep(4500); // let the confetti fall away for the full-page shot
   await shot(h, "22-host-final-results", true);
   await phones[0].waitForSelector('[data-testid="my-results"]');
   await shot(phones[0], "23-phone-results", true);

@@ -60,6 +60,18 @@ export function chime(kind = "open") {
   try {
     ctx = ctx || new (window.AudioContext || window.webkitAudioContext)();
     if (ctx.state === "suspended") ctx.resume();
+    if (kind === "spin") {
+      // soft ticks that slow down, like a wheel coming to rest
+      let t = ctx.currentTime;
+      for (let i = 0; i < 22; i++) {
+        const o = ctx.createOscillator(), g = ctx.createGain();
+        o.type = "triangle"; o.frequency.value = 1100;
+        g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(0.06, t + 0.005); g.gain.exponentialRampToValueAtTime(0.0001, t + 0.05);
+        o.connect(g).connect(ctx.destination); o.start(t); o.stop(t + 0.06);
+        t += 0.045 + i * i * 0.0006;
+      }
+      return;
+    }
     const notes = kind === "reveal" ? [659.25, 880] : kind === "end" ? [523.25, 659.25, 783.99, 1046.5] : [523.25, 783.99];
     notes.forEach((f, i) => {
       const t = ctx.currentTime + i * 0.16;

@@ -7,6 +7,7 @@ import { useRoomSocket } from "@/lib/live";
 import { chime } from "@/lib/prefs";
 import { Logo, Notice, Spinner, ConnectionBanner, TextSizeButton, ReadAloudButton, ProgressBar, Wheel } from "@/components/ui";
 import { AnswerTile, OPTIONS, TopicChip } from "@/components/answers";
+import { SpinReveal, Confetti } from "@/components/fx";
 import { ScoreList, Podium, Countdown } from "@/components/game";
 
 // ---------------------------------------------------------------- stages
@@ -150,6 +151,8 @@ export default function Host() {
   const [sound, setSound] = useState(() => localStorage.getItem("ir_sound") !== "off");
   const [full, setFull] = useState(false);
   const phaseRef = useRef(null);
+  const [spin, setSpin] = useState(null); // the wheel spin shown before each new question
+  const endSpin = useCallback(() => setSpin(null), []);
 
   const act = useCallback(async (action, body) => {
     setBusy(action);
@@ -166,8 +169,9 @@ export default function Host() {
   useEffect(() => {
     if (!d) return;
     const key = `${d.phase}-${d.q_index}-${d.round}`;
+    if (phaseRef.current && phaseRef.current !== key && d.phase === "question" && d.question) setSpin({ key, topic: d.question.subtopic });
     if (phaseRef.current && phaseRef.current !== key && sound) {
-      if (d.phase === "question") chime("open");
+      if (d.phase === "question") { /* the spin plays its own sounds */ }
       else if (d.phase === "reveal") chime("reveal");
       else if (d.phase === "finished") chime("end");
     }
@@ -251,6 +255,8 @@ export default function Host() {
         {inGame && <ProgressBar value={d.q_index + (d.phase === "question" ? 0 : 1)} max={d.total} label="Progress through the game" className="h-2 rounded-none" />}
       </header>
       <ConnectionBanner status={status} />
+      {spin && d.phase === "question" && <SpinReveal key={spin.key} topic={spin.topic} round={d.round} qNumber={d.q_index + 1} sound={sound} onDone={endSpin} />}
+      {d.phase === "finished" && <Confetti key={`c${d.round}`} />}
       {d.paused && (
         <div className="bg-warn-tint border-b-2 border-warn px-5 py-4 text-center font-bold text-[1.5rem] flex items-center justify-center gap-3" role="status" data-testid="host-paused">
           <Pause className="w-8 h-8 text-warn" aria-hidden="true" />Paused – take as long as you need

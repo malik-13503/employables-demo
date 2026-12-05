@@ -5,6 +5,7 @@ import { getPlayer, clearPlayer, ordinal, plural } from "@/lib/api";
 import { useRoomSocket } from "@/lib/live";
 import { Logo, Notice, Spinner, ConnectionBanner, TextSizeButton, ReadAloudButton, ProgressBar } from "@/components/ui";
 import { AnswerButton, OPTIONS, TopicChip } from "@/components/answers";
+import { Confetti } from "@/components/fx";
 import { RewardChooser, RewardNote, ScoreList, Countdown, NoTimeLimit, MyResults, pointsInWords } from "@/components/game";
 
 const buzz = (ms) => { try { navigator.vibrate?.(ms); } catch { /* not supported */ } };
@@ -258,6 +259,7 @@ export default function Play() {
         {d.phase === "leaderboard" && <ScoresView d={d} send={send} />}
         {d.phase === "finished" && (
           <div className="pt-6 pb-10 space-y-5">
+            <Confetti key={`c${d.round}`} pieces={60} />
             <MyResults code={code} round={d.round} />
             <Link to="/practice" className="btn-secondary w-full"><BookOpen className="w-6 h-6" aria-hidden="true" />Practise more on your own</Link>
             <p className="text-center text-ink-soft text-[1.05rem]">If the host starts another round, this screen will change by itself.</p>
