@@ -928,7 +928,7 @@ async def ws_room(ws: WebSocket, code: str):
 if os.path.isdir(DIST):
     app.mount("/assets", StaticFiles(directory=os.path.join(DIST, "assets")), name="assets")
 
-    @app.get("/{path:path}", include_in_schema=False)
+    @app.api_route("/{path:path}", methods=["GET", "HEAD"], include_in_schema=False)
     def spa(path: str):
         if path.startswith(("api/", "ws/")):
             raise HTTPException(404)
